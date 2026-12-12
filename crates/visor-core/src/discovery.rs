@@ -449,7 +449,16 @@ mod tests {
 
     #[test]
     fn filters_mobile_and_other_users_and_orders_online_first() {
-        let cfg = VisorConfig::default();
+        let mut cfg = VisorConfig::default();
+        // Default hides offline hosts unless pinned or enabled.
+        let online_only = build_host_list(&cfg, Some(SAMPLE_TS), &[], "fallback");
+        let online_ids: Vec<&str> = online_only.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(
+            online_ids,
+            vec!["ryzen-shine", "jimi-hendnix", "mac-demarco-mini"]
+        );
+
+        cfg.show_offline_hosts = true;
         let hosts = build_host_list(&cfg, Some(SAMPLE_TS), &[], "fallback");
         let ids: Vec<&str> = hosts.iter().map(|h| h.id.as_str()).collect();
         assert_eq!(

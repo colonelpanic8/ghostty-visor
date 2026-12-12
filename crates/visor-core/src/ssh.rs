@@ -26,9 +26,19 @@ pub fn validate_ssh_token(value: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
-/// Build the argv passed to `ghostty_surface_new_with_argv` for a remote host.
+/// Build the argv passed to `ghostty_surface_new_with_argv` for a host.
 /// Returns `None` for the local host unless a custom command is configured.
 pub fn build_host_argv(host: &HostEntry, config: &VisorConfig) -> Result<Option<Vec<String>>> {
+    build_host_argv_with_session(host, config, None)
+}
+
+/// Same as [`build_host_argv`], with an optional remote tmux/zellij session
+/// name override (used for ad-hoc extra tabs on a remote host).
+pub fn build_host_argv_with_session(
+    host: &HostEntry,
+    config: &VisorConfig,
+    session_override: Option<&str>,
+) -> Result<Option<Vec<String>>> {
     if let Some(custom) = &host.custom_command {
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
@@ -76,8 +86,9 @@ pub fn build_host_argv(host: &HostEntry, config: &VisorConfig) -> Result<Option<
 
     match host.session_mode {
         RemoteSessionMode::Tmux => {
-            validate_ssh_token(&config.tmux_session_name, "tmux_session_name")?;
-            let quoted_name: String = config.tmux_session_name.quoted(Bash);
+            let session_name = session_override.unwrap_or(&config.tmux_session_name);
+            validate_ssh_token(session_name, "tmux_session_name")?;
+            let quoted_name: String = session_name.quoted(Bash);
             let remote_script = format!(
                 "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin:/run/current-system/sw/bin\"; \
                  if command -v tmux >/dev/null 2>&1; then \
@@ -90,8 +101,9 @@ pub fn build_host_argv(host: &HostEntry, config: &VisorConfig) -> Result<Option<
             argv.push(format!("sh -lc {quoted_script}"));
         }
         RemoteSessionMode::Zellij => {
-            validate_ssh_token(&config.zellij_session_name, "zellij_session_name")?;
-            let quoted_name: String = config.zellij_session_name.quoted(Bash);
+            let session_name = session_override.unwrap_or(&config.zellij_session_name);
+            validate_ssh_token(session_name, "zellij_session_name")?;
+            let quoted_name: String = session_name.quoted(Bash);
             let remote_script = format!(
                 "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin:/run/current-system/sw/bin\"; \
                  if command -v zellij >/dev/null 2>&1; then \
@@ -161,5 +173,17 @@ mod tests {
         let cfg = VisorConfig::default();
         let host = sample_remote("-oProxyCommand=evil", RemoteSessionMode::Shell);
         assert!(build_host_argv(&host, &cfg).is_err());
+    }
+
+    #[test]
+    fn supports_custom_session_override_for_extra_tabs() {
+        let cfg = VisorConfig::default();
+        let host = sample_remote("railbird-sf", RemoteSessionMode::Tmux);
+        let argv = build_host_argv_with_session(&host, &cfg, Some("visor-tab-2"))
+            .unwrap()
+            .unwrap();
+        let remote_cmd = argv.last().unwrap();
+        assert!(remote_cmd.contains("visor-tab-2"));
+        assert!(build_host_argv_with_session(&host, &cfg, Some(";rm -rf /")).is_err());
     }
 }

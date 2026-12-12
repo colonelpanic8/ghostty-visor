@@ -75,7 +75,7 @@ impl Default for VisorConfig {
             accent_border_width: 3,
             discover_tailscale: true,
             discover_ssh_config: true,
-            show_offline_hosts: true,
+            show_offline_hosts: false,
             hide_mobile_os: true,
             hide_windows_os: true,
             own_tailscale_only: true,

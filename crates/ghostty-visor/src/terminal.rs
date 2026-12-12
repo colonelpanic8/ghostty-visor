@@ -59,9 +59,12 @@ struct ClipboardContext {
     surface: Cell<ghostty_surface_t>,
 }
 
+pub type TitleCallback = Box<dyn Fn(&str)>;
+
 struct SurfaceEntry {
     gl_area: gtk::GLArea,
     clipboard_ctx: *mut ClipboardContext,
+    on_title: Option<TitleCallback>,
     on_exit: Option<Box<dyn Fn(Option<ChildExit>)>>,
     exit_reported: Cell<bool>,
 }
@@ -232,6 +235,7 @@ pub struct TerminalSpec {
     pub argv: Option<Vec<String>>,
     pub accent_color: Rgb,
     pub tint_strength: f64,
+    pub on_title: Option<TitleCallback>,
     pub on_exit: Box<dyn Fn(Option<ChildExit>)>,
 }
 
@@ -249,6 +253,7 @@ pub fn create_terminal(spec: TerminalSpec) -> TerminalWidget {
 
     let surface_cell: Rc<RefCell<Option<ghostty_surface_t>>> = Rc::new(RefCell::new(None));
     let shutting_down = Rc::new(Cell::new(false));
+    let on_title = Rc::new(RefCell::new(spec.on_title));
     let on_exit = Rc::new(RefCell::new(Some(spec.on_exit)));
     let argv = Rc::new(spec.argv);
     let accent_color = spec.accent_color;
@@ -258,6 +263,7 @@ pub fn create_terminal(spec: TerminalSpec) -> TerminalWidget {
     {
         let surface_cell = surface_cell.clone();
         let shutting_down = shutting_down.clone();
+        let on_title = on_title.clone();
         let on_exit = on_exit.clone();
         let argv = argv.clone();
 
@@ -330,6 +336,7 @@ pub fn create_terminal(spec: TerminalSpec) -> TerminalWidget {
             }
             sync_surface_size(surface, gl_area);
 
+            let title_cb = on_title.borrow_mut().take();
             let cb = on_exit.borrow_mut().take();
             SURFACES.with(|map| {
                 map.borrow_mut().insert(
@@ -337,6 +344,7 @@ pub fn create_terminal(spec: TerminalSpec) -> TerminalWidget {
                     SurfaceEntry {
                         gl_area: gl_area.clone(),
                         clipboard_ctx,
+                        on_title: title_cb,
                         on_exit: cb,
                         exit_reported: Cell::new(false),
                     },
@@ -619,6 +627,29 @@ unsafe extern "C" fn ghostty_action_cb(
                         entry.gl_area.queue_render();
                     }
                 });
+            }
+            true
+        }
+        GHOSTTY_ACTION_SET_TITLE => {
+            if target.tag == GHOSTTY_TARGET_SURFACE {
+                let key = unsafe { target.target.surface } as usize;
+                let title_ptr = unsafe { action.action.set_title.title };
+                if !title_ptr.is_null()
+                    && let Ok(title) = unsafe { CStr::from_ptr(title_ptr) }.to_str()
+                {
+                    let title = title.trim().to_string();
+                    if !title.is_empty() {
+                        glib::idle_add_local_once(move || {
+                            SURFACES.with(|map| {
+                                if let Some(entry) = map.borrow().get(&key)
+                                    && let Some(cb) = &entry.on_title
+                                {
+                                    cb(&title);
+                                }
+                            });
+                        });
+                    }
+                }
             }
             true
         }
