@@ -78,13 +78,29 @@ impl AppController {
 }
 
 pub fn build_visor_window(app: &adw::Application, config: VisorConfig) -> gtk::ApplicationWindow {
-    let window = gtk::ApplicationWindow::builder()
+    let mut win_builder = gtk::ApplicationWindow::builder()
         .application(app)
         .title("dropdown")
-        .decorated(false)
-        .default_width(1280)
-        .default_height(520)
-        .build();
+        .decorated(false);
+
+    // Derive initial visor dimensions from the active monitor instead of
+    // hardcoding a fixed resolution; Hyprland's scratchpad rules can still
+    // override the final geometry.
+    if let Some(display) = gtk::gdk::Display::default()
+        && let Some(monitor) = display
+            .monitors()
+            .item(0)
+            .and_downcast::<gtk::gdk::Monitor>()
+    {
+        let geom = monitor.geometry();
+        if geom.width() > 0 && geom.height() > 0 {
+            win_builder = win_builder
+                .default_width(geom.width())
+                .default_height((geom.height() / 2).max(320));
+        }
+    }
+
+    let window = win_builder.build();
     window.add_css_class("visor-window");
 
     let css_provider = gtk::CssProvider::new();
@@ -987,6 +1003,11 @@ fn refresh_dynamic_css(ctrl: &Rc<RefCell<AppController>>) {
         r#"
 window.visor-window {{
     background-color: transparent;
+    border-radius: 0;
+    box-shadow: none;
+    outline: none;
+    margin: 0;
+    padding: 0;
 }}
 .visor-sidebar {{
     background-color: {sidebar_bg};
@@ -1054,7 +1075,7 @@ button.visor-close-tab-btn {{
     min-width: 18px;
     min-height: 18px;
     padding: 0 4px;
-    margin-end: 4px;
+    margin-right: 4px;
     background: transparent;
     border: none;
     box-shadow: none;

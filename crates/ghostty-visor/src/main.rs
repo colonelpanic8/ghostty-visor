@@ -18,6 +18,10 @@ struct Args {
     #[arg(long, default_value = "com.imalison.ghostty-visor")]
     app_id: String,
 
+    /// Allow running a second instance even if one with the same app ID exists.
+    #[arg(long)]
+    new_instance: bool,
+
     /// Path to config.toml (defaults to ~/.config/ghostty-visor/config.toml).
     #[arg(long)]
     config: Option<PathBuf>,
@@ -27,8 +31,31 @@ struct Args {
     opacity: Option<f64>,
 }
 
+/// Match upstream Ghostty's GTK 4.16+ setup: disable GLES and Vulkan for GTK's
+/// shared display context so `GtkGLArea` can create a desktop OpenGL 3.3+
+/// context on Wayland/NVIDIA without failing with "Unable to create a GL context".
+fn configure_gdk_for_desktop_gl() {
+    let existing = std::env::var("GDK_DISABLE").unwrap_or_default();
+    let mut tokens: Vec<&str> = existing
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+    for required in ["gles-api", "vulkan"] {
+        if !tokens.contains(&required) {
+            tokens.push(required);
+        }
+    }
+    let joined = tokens.join(",");
+    // Safety: called at the very start of main(), before spawning any threads.
+    unsafe {
+        std::env::set_var("GDK_DISABLE", joined);
+    }
+}
+
 fn main() -> gtk::glib::ExitCode {
     let args = Args::parse();
+    configure_gdk_for_desktop_gl();
 
     let mut config = match &args.config {
         Some(path) => VisorConfig::load_from_path(path),
@@ -39,9 +66,15 @@ fn main() -> gtk::glib::ExitCode {
         config.sanitize();
     }
 
+    let flags = if args.new_instance {
+        gio::ApplicationFlags::NON_UNIQUE
+    } else {
+        gio::ApplicationFlags::FLAGS_NONE
+    };
+
     let app = adw::Application::builder()
         .application_id(&args.app_id)
-        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .flags(flags)
         .build();
 
     let config_for_activate = config.clone();

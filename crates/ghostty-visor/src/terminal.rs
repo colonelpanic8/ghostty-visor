@@ -297,6 +297,17 @@ pub fn create_terminal(spec: TerminalSpec) -> TerminalWidget {
             config.scale_factor = gl_area.scale_factor().max(1) as f64;
             config.context = GHOSTTY_SURFACE_CONTEXT_WINDOW;
 
+            // Prevent our GTK desktop-GL workaround env var from leaking into
+            // GUI apps launched from shells inside the visor.
+            let clear_gdk_key = c"GDK_DISABLE";
+            let clear_gdk_val = c"";
+            let mut env_vars = [ghostty_env_var_s {
+                key: clear_gdk_key.as_ptr(),
+                value: clear_gdk_val.as_ptr(),
+            }];
+            config.env_vars = env_vars.as_mut_ptr();
+            config.env_var_count = env_vars.len();
+
             let surface = if let Some(args) = argv.as_ref() {
                 let c_args: Vec<CString> = args
                     .iter()
@@ -394,12 +405,12 @@ pub fn create_terminal(spec: TerminalSpec) -> TerminalWidget {
         });
     }
 
-    // Resize: update physical pixel dimensions.
+    // Resize: GTK's `resize` signal gives the exact backing pixel dimensions.
     {
         let surface_cell = surface_cell.clone();
-        gl_area.connect_resize(move |gl_area, _w, _h| {
+        gl_area.connect_resize(move |gl_area, width, height| {
             if let Some(surface) = *surface_cell.borrow() {
-                sync_surface_size(surface, gl_area);
+                sync_surface_physical_size(surface, gl_area, width, height);
             }
         });
     }
@@ -577,8 +588,20 @@ pub fn create_terminal(spec: TerminalSpec) -> TerminalWidget {
 
 fn sync_surface_size(surface: ghostty_surface_t, gl_area: &gtk::GLArea) {
     let scale = gl_area.scale_factor().max(1);
-    let width = gl_area.width().max(0) as u32 * scale as u32;
-    let height = gl_area.height().max(0) as u32 * scale as u32;
+    let width = gl_area.width().max(0) * scale;
+    let height = gl_area.height().max(0) * scale;
+    sync_surface_physical_size(surface, gl_area, width, height);
+}
+
+fn sync_surface_physical_size(
+    surface: ghostty_surface_t,
+    gl_area: &gtk::GLArea,
+    width: i32,
+    height: i32,
+) {
+    let scale = gl_area.scale_factor().max(1);
+    let width = width.max(0) as u32;
+    let height = height.max(0) as u32;
     if width == 0 || height == 0 {
         return;
     }
