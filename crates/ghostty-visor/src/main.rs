@@ -57,9 +57,10 @@ fn main() -> gtk::glib::ExitCode {
     let args = Args::parse();
     configure_gdk_for_desktop_gl();
 
-    let mut config = match &args.config {
+    let config_path = args.config.or_else(VisorConfig::default_path);
+    let mut config = match &config_path {
         Some(path) => VisorConfig::load_from_path(path),
-        None => VisorConfig::load_default(),
+        None => VisorConfig::default(),
     };
     if let Some(opacity) = args.opacity {
         config.background_opacity = opacity;
@@ -85,7 +86,8 @@ fn main() -> gtk::glib::ExitCode {
         }
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::PreferDark);
         terminal::init_ghostty(config_for_activate.background_opacity);
-        let window = ui::build_visor_window(app, config_for_activate.clone());
+        let titles = visor_core::titles::Titles::load(config_path.as_deref());
+        let window = ui::build_visor_window(app, config_for_activate.clone(), titles);
         window.present();
     });
 

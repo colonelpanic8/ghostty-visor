@@ -66,7 +66,6 @@ struct SurfaceEntry {
     clipboard_ctx: *mut ClipboardContext,
     on_title: Option<TitleCallback>,
     on_exit: Option<Box<dyn Fn(Option<ChildExit>)>>,
-    exit_reported: Cell<bool>,
 }
 
 thread_local! {
@@ -357,7 +356,6 @@ pub fn create_terminal(spec: TerminalSpec) -> TerminalWidget {
                         clipboard_ctx,
                         on_title: title_cb,
                         on_exit: cb,
-                        exit_reported: Cell::new(false),
                     },
                 );
             });
@@ -634,6 +632,16 @@ unsafe extern "C" fn ghostty_wakeup_cb(_userdata: *mut c_void) {
     });
 }
 
+fn report_exit(key: usize, exit: Option<ChildExit>) {
+    glib::idle_add_local_once(move || {
+        // Closing a detached session removes the surface from this same map.
+        let callback = SURFACES.with(|map| map.borrow_mut().get_mut(&key)?.on_exit.take());
+        if let Some(callback) = callback {
+            callback(exit);
+        }
+    });
+}
+
 unsafe extern "C" fn ghostty_action_cb(
     _app: ghostty_app_t,
     target: ghostty_target_s,
@@ -714,16 +722,7 @@ unsafe extern "C" fn ghostty_action_cb(
                     runtime: Duration::from_millis(exited.runtime_ms),
                 };
                 let key = unsafe { target.target.surface } as usize;
-                glib::idle_add_local_once(move || {
-                    SURFACES.with(|map| {
-                        if let Some(entry) = map.borrow().get(&key)
-                            && !entry.exit_reported.replace(true)
-                            && let Some(cb) = &entry.on_exit
-                        {
-                            cb(Some(exit));
-                        }
-                    });
-                });
+                report_exit(key, Some(exit));
             }
             true
         }
@@ -740,16 +739,7 @@ unsafe extern "C" fn ghostty_close_surface_cb(userdata: *mut c_void, _process_al
         return;
     }
     let key = surface as usize;
-    glib::idle_add_local_once(move || {
-        SURFACES.with(|map| {
-            if let Some(entry) = map.borrow().get(&key)
-                && !entry.exit_reported.replace(true)
-                && let Some(cb) = &entry.on_exit
-            {
-                cb(None);
-            }
-        });
-    });
+    report_exit(key, None);
 }
 
 fn clipboard_for_type(display: &gtk::gdk::Display, clipboard_type: c_int) -> gtk::gdk::Clipboard {

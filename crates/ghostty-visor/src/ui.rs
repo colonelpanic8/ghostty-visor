@@ -1,14 +1,20 @@
+mod sessions;
+mod titles;
+
+use sessions::{SessionPanel, refresh_sessions};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
+use titles::begin_rename;
 
 use gtk4 as gtk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
+use visor_core::titles::{Titles, title_key};
 use visor_core::{
-    ConnectionState, ExitDisposition, HostEntry, ReconnectTracker, VisorConfig,
+    ConnectionState, ExitDisposition, HostEntry, ReconnectTracker, Session, VisorConfig,
     build_host_argv_with_session, discover_hosts,
 };
 
@@ -21,9 +27,13 @@ struct TabSlot {
     stack_name: String,
     is_pinned: bool,
     entry: HostEntry,
-    session_override: Option<String>,
+    session: Option<Session>,
+    attach_only: bool,
     row_container: gtk::Box,
     name_label: gtk::Label,
+    editor: gtk::Entry,
+    custom_title: Option<String>,
+    live_title: Option<String>,
     status_label: gtk::Label,
     status_dot: gtk::Box,
     shortcut_label: gtk::Label,
@@ -39,9 +49,11 @@ struct TabSlot {
 
 struct AppController {
     config: VisorConfig,
+    titles: Titles,
     sidebar_box: gtk::Box,
     pinned_list: gtk::Box,
     tabs_list: gtk::Box,
+    panel: SessionPanel,
     new_tab_btn: gtk::Button,
     stack: gtk::Stack,
     css_provider: gtk::CssProvider,
@@ -77,7 +89,11 @@ impl AppController {
     }
 }
 
-pub fn build_visor_window(app: &adw::Application, config: VisorConfig) -> gtk::ApplicationWindow {
+pub fn build_visor_window(
+    app: &adw::Application,
+    config: VisorConfig,
+    titles: Titles,
+) -> gtk::ApplicationWindow {
     let mut win_builder = gtk::ApplicationWindow::builder()
         .application(app)
         .title("dropdown")
@@ -172,6 +188,8 @@ pub fn build_visor_window(app: &adw::Application, config: VisorConfig) -> gtk::A
     sidebar_content.append(&divider);
     sidebar_content.append(&tabs_header_row);
     sidebar_content.append(&tabs_list);
+    let panel = SessionPanel::new();
+    sidebar_content.append(&panel.root);
 
     let sidebar_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -205,9 +223,11 @@ pub fn build_visor_window(app: &adw::Application, config: VisorConfig) -> gtk::A
 
     let controller = Rc::new(RefCell::new(AppController {
         config: config.clone(),
+        titles,
         sidebar_box,
         pinned_list,
         tabs_list,
+        panel,
         new_tab_btn: new_tab_btn.clone(),
         stack,
         css_provider,
@@ -228,6 +248,13 @@ pub fn build_visor_window(app: &adw::Application, config: VisorConfig) -> gtk::A
         });
     }
 
+    let weak = Rc::downgrade(&controller);
+    controller.borrow().panel.refresh.connect_clicked(move |_| {
+        if let Some(ctrl) = weak.upgrade() {
+            refresh_sessions(&ctrl, true);
+        }
+    });
+
     // Initial discovery & pinned host population.
     let initial_hosts = discover_hosts(&config);
     populate_or_update_hosts(&controller, initial_hosts);
@@ -241,11 +268,17 @@ pub fn build_visor_window(app: &adw::Application, config: VisorConfig) -> gtk::A
     {
         let ctrl_weak = Rc::downgrade(&controller);
         let cfg = config.clone();
+        let win = window.downgrade();
         let interval = Duration::from_secs(config.refresh_interval_secs);
         glib::timeout_add_local(interval, move || {
             let Some(ctrl) = ctrl_weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            if win.upgrade().is_some_and(|w| w.is_active())
+                && ctrl.borrow().sidebar_box.is_visible()
+            {
+                refresh_sessions(&ctrl, true);
+            }
             let cfg_bg = cfg.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
@@ -273,6 +306,14 @@ pub fn build_visor_window(app: &adw::Application, config: VisorConfig) -> gtk::A
         key_ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
         let ctrl = controller.clone();
         key_ctrl.connect_key_pressed(move |_ec, keyval, _keycode, mods| {
+            if ctrl
+                .borrow()
+                .slots
+                .iter()
+                .any(|s| WidgetExt::is_visible(&s.editor))
+            {
+                return glib::Propagation::Proceed;
+            }
             let clean = mods
                 & (gtk::gdk::ModifierType::CONTROL_MASK
                     | gtk::gdk::ModifierType::ALT_MASK
@@ -303,7 +344,8 @@ pub fn build_visor_window(app: &adw::Application, config: VisorConfig) -> gtk::A
                         return glib::Propagation::Stop;
                     }
                     gtk::gdk::Key::r | gtk::gdk::Key::R => {
-                        if let Some(id) = ctrl.borrow().active_slot_id.get() {
+                        let id = ctrl.borrow().active_slot_id.get();
+                        if let Some(id) = id {
                             reconnect_slot(&ctrl, id);
                         }
                         return glib::Propagation::Stop;
@@ -327,6 +369,13 @@ pub fn build_visor_window(app: &adw::Application, config: VisorConfig) -> gtk::A
                 match keyval {
                     gtk::gdk::Key::T | gtk::gdk::Key::t => {
                         open_new_tab_for_active_host(&ctrl);
+                        return glib::Propagation::Stop;
+                    }
+                    gtk::gdk::Key::R | gtk::gdk::Key::r => {
+                        let id = ctrl.borrow().active_slot_id.get();
+                        if let Some(id) = id {
+                            begin_rename(&ctrl, id);
+                        }
                         return glib::Propagation::Stop;
                     }
                     gtk::gdk::Key::W | gtk::gdk::Key::w => {
@@ -378,6 +427,9 @@ pub fn build_visor_window(app: &adw::Application, config: VisorConfig) -> gtk::A
         let ctrl = controller.clone();
         window.connect_is_active_notify(move |win| {
             if win.is_active() {
+                if ctrl.borrow().sidebar_box.is_visible() {
+                    refresh_sessions(&ctrl, true);
+                }
                 let c = ctrl.borrow();
                 if let Some(idx) = c.active_index()
                     && let Some(slot) = c.slots.get(idx)
@@ -441,7 +493,8 @@ fn populate_or_update_hosts(ctrl: &Rc<RefCell<AppController>>, discovered: Vec<H
             }
 
             let slot_id = c.alloc_slot_id();
-            let slot = create_tab_slot(ctrl, slot_id, entry, true, None);
+            let session = Session::for_host(&entry, &c.config, None);
+            let slot = create_tab_slot(ctrl, &c.titles, slot_id, entry, true, session, false);
             c.pinned_list.append(&slot.row_container);
             c.stack
                 .add_named(&slot.page_overlay, Some(&slot.stack_name));
@@ -462,16 +515,39 @@ fn populate_or_update_hosts(ctrl: &Rc<RefCell<AppController>>, discovered: Vec<H
 }
 
 fn open_new_tab_for_active_host(ctrl: &Rc<RefCell<AppController>>) {
+    let (entry, session) = {
+        let c = ctrl.borrow();
+        let Some(idx) = c.active_index() else { return };
+        let entry = c.slots[idx].entry.clone();
+        let session = loop {
+            let name = format!("visor-tab-{}", c.alloc_tab_seq());
+            let Some(candidate) = Session::for_host(&entry, &c.config, Some(&name)) else {
+                break None;
+            };
+            if !c.panel.sessions.contains(&candidate)
+                && !c
+                    .slots
+                    .iter()
+                    .any(|s| s.entry.id == entry.id && s.session.as_ref() == Some(&candidate))
+            {
+                break Some(candidate);
+            }
+        };
+        (entry, session)
+    };
+    open_tab(ctrl, entry, session, false);
+}
+
+fn open_tab(
+    ctrl: &Rc<RefCell<AppController>>,
+    entry: HostEntry,
+    session: Option<Session>,
+    attach_only: bool,
+) {
     let slot_id = {
         let mut c = ctrl.borrow_mut();
-        let Some(active_idx) = c.active_index() else {
-            return;
-        };
-        let entry = c.slots[active_idx].entry.clone();
         let slot_id = c.alloc_slot_id();
-        let seq = c.alloc_tab_seq();
-        let session_override = (!entry.is_local).then(|| format!("visor-tab-{seq}"));
-        let slot = create_tab_slot(ctrl, slot_id, entry, false, session_override);
+        let slot = create_tab_slot(ctrl, &c.titles, slot_id, entry, false, session, attach_only);
         c.tabs_list.append(&slot.row_container);
         c.stack
             .add_named(&slot.page_overlay, Some(&slot.stack_name));
@@ -502,8 +578,11 @@ fn close_ad_hoc_tab(ctrl: &Rc<RefCell<AppController>>, slot_id: u64) {
         refresh_shortcut_badges(&c);
 
         if was_active {
-            let fallback_idx = idx.saturating_sub(1).min(c.slots.len().saturating_sub(1));
-            c.slots.get(fallback_idx).map(|s| s.slot_id)
+            c.slots[..idx]
+                .iter()
+                .rev()
+                .find(|s| s.entry.id == slot.entry.id)
+                .map(|s| s.slot_id)
         } else {
             None
         }
@@ -529,10 +608,12 @@ fn refresh_shortcut_badges(c: &AppController) {
 
 fn create_tab_slot(
     ctrl: &Rc<RefCell<AppController>>,
+    titles: &Titles,
     slot_id: u64,
     entry: HostEntry,
     is_pinned: bool,
-    session_override: Option<String>,
+    session: Option<Session>,
+    attach_only: bool,
 ) -> TabSlot {
     let stack_name = if is_pinned {
         format!("pin-{}", entry.id)
@@ -615,6 +696,9 @@ fn create_tab_slot(
 
     row_container.append(&row_button);
 
+    let editor = titles::install_editor(ctrl, slot_id, &row_button);
+    row_container.append(&editor);
+
     if !is_pinned {
         let close_btn = gtk::Button::with_label("×");
         close_btn.add_css_class("visor-close-tab-btn");
@@ -666,12 +750,18 @@ fn create_tab_slot(
     banner.append(&reconnect_btn);
     page_overlay.add_overlay(&banner);
 
+    let custom_title = title_key(&entry.id, is_pinned, session.as_ref())
+        .and_then(|key| titles.get(&key).map(str::to_owned));
     let slot = TabSlot {
         slot_id,
         stack_name,
         is_pinned,
         entry,
-        session_override,
+        session,
+        attach_only,
+        editor,
+        custom_title,
+        live_title: None,
         row_container,
         name_label,
         status_label,
@@ -686,6 +776,7 @@ fn create_tab_slot(
         tracker: ReconnectTracker::default(),
         reconnect_timer: None,
     };
+    titles::update_title(&slot);
     update_slot_status_widgets(&slot);
     slot
 }
@@ -711,6 +802,7 @@ fn select_slot(ctrl: &Rc<RefCell<AppController>>, slot_id: u64) {
             return;
         };
         c.active_slot_id.set(Some(slot_id));
+        sessions::update_session_labels(&c);
         for slot in &c.slots {
             if slot.slot_id == slot_id {
                 slot.row_container.add_css_class("visor-host-active");
@@ -729,6 +821,7 @@ fn select_slot(ctrl: &Rc<RefCell<AppController>>, slot_id: u64) {
 
     refresh_dynamic_css(ctrl);
 
+    refresh_sessions(ctrl, false);
     if needs_spawn {
         spawn_slot_terminal(ctrl, slot_id);
     }
@@ -737,7 +830,9 @@ fn select_slot(ctrl: &Rc<RefCell<AppController>>, slot_id: u64) {
     glib::idle_add_local_once(move || {
         if let Some(ctrl) = ctrl_weak.upgrade() {
             let c = ctrl.borrow();
-            if let Some(idx) = c.index_of(slot_id)
+            if c.active_slot_id.get() == Some(slot_id)
+                && !c.slots.iter().any(|s| WidgetExt::is_visible(&s.editor))
+                && let Some(idx) = c.index_of(slot_id)
                 && let Some(term) = &c.slots[idx].terminal
             {
                 term.focus();
@@ -777,7 +872,7 @@ fn clear_slot_terminal(slot: &mut TabSlot) {
 }
 
 fn spawn_slot_terminal(ctrl: &Rc<RefCell<AppController>>, slot_id: u64) {
-    let (entry, session_override, is_pinned, config) = {
+    let (entry, session, attach_only, is_pinned, config) = {
         let mut c = ctrl.borrow_mut();
         let Some(idx) = c.index_of(slot_id) else {
             return;
@@ -792,13 +887,18 @@ fn spawn_slot_terminal(ctrl: &Rc<RefCell<AppController>>, slot_id: u64) {
         update_slot_status_widgets(slot);
         (
             slot.entry.clone(),
-            slot.session_override.clone(),
+            slot.session.clone(),
+            slot.attach_only,
             slot.is_pinned,
             c.config.clone(),
         )
     };
 
-    let argv = match build_host_argv_with_session(&entry, &config, session_override.as_deref()) {
+    let command = match &session {
+        Some(session) if attach_only => session.attach_argv(&entry).map(Some),
+        _ => build_host_argv_with_session(&entry, &config, session.as_ref().map(Session::name)),
+    };
+    let argv = match command {
         Ok(argv) => argv,
         Err(err) => {
             eprintln!("ghostty-visor: invalid SSH target for {}: {err}", entry.id);
@@ -819,9 +919,11 @@ fn spawn_slot_terminal(ctrl: &Rc<RefCell<AppController>>, slot_id: u64) {
         let ctrl_weak = Rc::downgrade(ctrl);
         Some(Box::new(move |title: &str| {
             if let Some(ctrl) = ctrl_weak.upgrade() {
-                let c = ctrl.borrow();
+                let mut c = ctrl.borrow_mut();
                 if let Some(idx) = c.index_of(slot_id) {
-                    c.slots[idx].name_label.set_text(title);
+                    let slot = &mut c.slots[idx];
+                    slot.live_title = Some(title.into());
+                    titles::update_title(slot);
                 }
             }
         }))
@@ -980,9 +1082,21 @@ fn update_slot_status_widgets(slot: &TabSlot) {
             }
         }
     };
-    slot.status_label.set_text(&text);
-    slot.row_container
-        .set_tooltip_text(Some(&format!("{} · {text}", slot.entry.label)));
+    if slot.is_pinned && slot.custom_title.is_some() {
+        slot.status_label.set_text(&slot.entry.label);
+    } else if let Some(session) = &slot.session
+        && !slot.is_pinned
+        && slot.state == ConnectionState::Connected
+    {
+        slot.status_label
+            .set_text(&format!("{text} · {}", session.kind()));
+    } else {
+        slot.status_label.set_text(&text);
+    }
+    slot.row_container.set_tooltip_text(Some(&format!(
+        "{} · {text}\nRight-click to rename · Ctrl+Shift+R",
+        slot.entry.label
+    )));
 }
 
 fn refresh_dynamic_css(ctrl: &Rc<RefCell<AppController>>) {
@@ -1039,6 +1153,28 @@ button.visor-new-tab-btn:hover {{
     background-color: {active_bg_soft};
     border-color: {active_border};
     color: #ffffff;
+}}
+.visor-session-host {{
+    color: {active_hex};
+    font-size: 11px;
+    font-weight: 600;
+}}
+button.visor-session {{
+    padding: 3px 6px;
+    min-height: 20px;
+    font-size: 12px;
+}}
+button.visor-session:hover {{
+    background: {active_bg_soft};
+}}
+.visor-session .visor-host-key {{
+    color: {active_hex};
+    opacity: 0.88;
+}}
+entry.visor-title-entry {{
+    font-size: 12px;
+    min-height: 26px;
+    padding: 0 5px;
 }}
 .visor-accent-bar {{
     background-color: {active_hex};

@@ -164,7 +164,7 @@
             gappsWrapperArgs+=(
               --set-default GHOSTTY_RESOURCES_DIR "${libghostty-internal}/share/ghostty"
               --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [pkgs.libGL pkgs.libepoxy]}"
-              --prefix PATH : "${lib.makeBinPath [pkgs.openssh pkgs.tailscale]}"
+              --prefix PATH : "${lib.makeBinPath [pkgs.openssh pkgs.tailscale pkgs.coreutils pkgs.gnused]}"
             )
           '';
 

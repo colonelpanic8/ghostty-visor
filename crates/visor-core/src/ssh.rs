@@ -54,35 +54,7 @@ pub fn build_host_argv_with_session(
         return Ok(None);
     }
 
-    validate_ssh_token(&host.ssh_target, "ssh_target")?;
-    let destination = match &host.user {
-        Some(user) => {
-            validate_ssh_token(user, "ssh user")?;
-            format!("{user}@{}", host.ssh_target)
-        }
-        None => host.ssh_target.clone(),
-    };
-
-    let mut argv = vec![
-        "env".to_string(),
-        "TERM=xterm-256color".to_string(),
-        "ssh".to_string(),
-        "-t".to_string(),
-        "-o".to_string(),
-        "ServerAliveInterval=15".to_string(),
-        "-o".to_string(),
-        "ServerAliveCountMax=3".to_string(),
-        "-o".to_string(),
-        "ConnectTimeout=5".to_string(),
-    ];
-
-    if let Some(port) = host.port {
-        argv.push("-p".to_string());
-        argv.push(port.to_string());
-    }
-
-    argv.push("--".to_string());
-    argv.push(destination);
+    let mut argv = ssh_argv(host, true)?;
 
     match host.session_mode {
         RemoteSessionMode::Tmux => {
@@ -119,6 +91,50 @@ pub fn build_host_argv_with_session(
     }
 
     Ok(Some(argv))
+}
+
+pub(crate) fn ssh_argv(host: &HostEntry, interactive: bool) -> Result<Vec<String>> {
+    validate_ssh_token(&host.ssh_target, "ssh_target")?;
+    let destination = match &host.user {
+        Some(user) => {
+            validate_ssh_token(user, "ssh user")?;
+            format!("{user}@{}", host.ssh_target)
+        }
+        None => host.ssh_target.clone(),
+    };
+
+    let mut argv = vec![
+        "env".to_string(),
+        "TERM=xterm-256color".to_string(),
+        "ssh".to_string(),
+        if interactive { "-t" } else { "-T" }.to_string(),
+        "-o".to_string(),
+        "ServerAliveInterval=15".to_string(),
+        "-o".to_string(),
+        "ServerAliveCountMax=3".to_string(),
+        "-o".to_string(),
+        "ConnectTimeout=5".to_string(),
+    ];
+
+    if !interactive {
+        argv.extend(
+            [
+                "-oBatchMode=yes",
+                "-oStrictHostKeyChecking=yes",
+                "-oClearAllForwardings=yes",
+            ]
+            .map(String::from),
+        );
+    }
+    if let Some(port) = host.port {
+        argv.push("-p".to_string());
+        argv.push(port.to_string());
+    }
+
+    argv.push("--".to_string());
+    argv.push(destination);
+
+    Ok(argv)
 }
 
 /// Format an argv list as a single POSIX shell command string suitable for
