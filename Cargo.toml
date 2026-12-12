@@ -1,0 +1,23 @@
+[workspace]
+members = [
+  "crates/ghostty-sys",
+  "crates/visor-core",
+  "crates/ghostty-visor",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Ivan Malison"]
+
+[workspace.dependencies]
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+dirs = "6"
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+shell-quote = { version = "0.7", default-features = false, features = ["bash"] }
+toml = "0.8"

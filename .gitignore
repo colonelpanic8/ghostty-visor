@@ -1,0 +1,8 @@
+.direnv/
+.worktrees/
+target/
+result
+result-*
+*.swp
+.envrc.local
+.envrc.override

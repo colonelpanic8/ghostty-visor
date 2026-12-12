@@ -1,0 +1,11 @@
+pub mod color;
+pub mod config;
+pub mod discovery;
+pub mod reconnect;
+pub mod ssh;
+
+pub use color::{HOST_PALETTE, Rgb, pick_host_color};
+pub use config::{HostOverride, RemoteSessionMode, VisorConfig};
+pub use discovery::{HostEntry, HostSource, build_host_list, discover_hosts};
+pub use reconnect::{ConnectionState, ExitDisposition, ReconnectTracker};
+pub use ssh::{argv_to_command_string, build_host_argv};

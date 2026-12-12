@@ -1,0 +1,22 @@
+[package]
+name = "ghostty-visor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "ghostty-visor"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ghostty-sys = { path = "../ghostty-sys" }
+gtk4 = { version = "0.11", features = ["v4_12"] }
+libadwaita = "0.9"
+libc.workspace = true
+visor-core = { path = "../visor-core" }
+
+[build-dependencies]
+cc = "1"
