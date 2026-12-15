@@ -25,11 +25,10 @@ impl Session {
     }
 
     pub fn for_host(host: &HostEntry, config: &VisorConfig, name: Option<&str>) -> Option<Self> {
-        if host.is_local
-            || host
-                .custom_command
-                .as_ref()
-                .is_some_and(|s| !s.trim().is_empty())
+        if host
+            .custom_command
+            .as_ref()
+            .is_some_and(|s| !s.trim().is_empty())
         {
             return None;
         }
@@ -176,5 +175,27 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), name);
+    }
+
+    #[test]
+    fn local_host_tracks_default_and_overridden_session_modes() {
+        let mut cfg = VisorConfig::default();
+        let hosts = build_host_list(&cfg, None, &[], "railbird-sf");
+        assert_eq!(
+            Session::for_host(&hosts[0], &cfg, None),
+            Some(Session::Tmux("visor".into()))
+        );
+        assert_eq!(
+            Session::for_host(&hosts[0], &cfg, Some("visor-tab-2")),
+            Some(Session::Tmux("visor-tab-2".into()))
+        );
+
+        cfg.hosts.push(crate::HostOverride {
+            id: "local".into(),
+            session: Some(RemoteSessionMode::Shell),
+            ..Default::default()
+        });
+        let hosts = build_host_list(&cfg, None, &[], "railbird-sf");
+        assert_eq!(Session::for_host(&hosts[0], &cfg, None), None);
     }
 }

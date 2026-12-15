@@ -27,13 +27,62 @@ pub fn validate_ssh_token(value: &str, label: &str) -> Result<()> {
 }
 
 /// Build the argv passed to `ghostty_surface_new_with_argv` for a host.
-/// Returns `None` for the local host unless a custom command is configured.
+/// Returns `None` for the local host only when `session_mode` is `Shell` and no
+/// custom command is configured.
 pub fn build_host_argv(host: &HostEntry, config: &VisorConfig) -> Result<Option<Vec<String>>> {
     build_host_argv_with_session(host, config, None)
 }
 
-/// Same as [`build_host_argv`], with an optional remote tmux/zellij session
-/// name override (used for ad-hoc extra tabs on a remote host).
+fn session_shell_script(
+    host: &HostEntry,
+    config: &VisorConfig,
+    session_override: Option<&str>,
+) -> Result<Option<String>> {
+    match host.session_mode {
+        RemoteSessionMode::Tmux => {
+            let session_name = session_override.unwrap_or(&config.tmux_session_name);
+            validate_ssh_token(session_name, "tmux_session_name")?;
+            let quoted_name: String = session_name.quoted(Bash);
+            let bootstrap = if host.is_local {
+                format!(
+                    "unset TMUX; \
+                     if ! tmux list-sessions >/dev/null 2>&1 && command -v systemd-run >/dev/null 2>&1; then \
+                       systemd-run --user --collect --quiet -p Type=forking \
+                         --working-directory=\"${{PWD:-${{HOME:-/}}}}\" \
+                         tmux new-session -d -s {quoted_name} >/dev/null 2>&1 || true; \
+                     fi; "
+                )
+            } else {
+                String::new()
+            };
+            Ok(Some(format!(
+                "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin:/run/current-system/sw/bin\"; \
+                 if command -v tmux >/dev/null 2>&1; then \
+                   {bootstrap}exec tmux new-session -A -s {quoted_name}; \
+                 else \
+                   exec \"${{SHELL:-/bin/sh}}\" -l; \
+                 fi"
+            )))
+        }
+        RemoteSessionMode::Zellij => {
+            let session_name = session_override.unwrap_or(&config.zellij_session_name);
+            validate_ssh_token(session_name, "zellij_session_name")?;
+            let quoted_name: String = session_name.quoted(Bash);
+            Ok(Some(format!(
+                "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin:/run/current-system/sw/bin\"; \
+                 if command -v zellij >/dev/null 2>&1; then \
+                   exec zellij attach --create {quoted_name}; \
+                 else \
+                   exec \"${{SHELL:-/bin/sh}}\" -l; \
+                 fi"
+            )))
+        }
+        RemoteSessionMode::Shell => Ok(None),
+    }
+}
+
+/// Same as [`build_host_argv`], with an optional tmux/zellij session name
+/// override (used for ad-hoc extra tabs).
 pub fn build_host_argv_with_session(
     host: &HostEntry,
     config: &VisorConfig,
@@ -51,43 +100,15 @@ pub fn build_host_argv_with_session(
     }
 
     if host.is_local {
-        return Ok(None);
+        return Ok(session_shell_script(host, config, session_override)?
+            .map(|script| vec!["/bin/sh".to_string(), "-lc".to_string(), script]));
     }
 
     let mut argv = ssh_argv(host, true)?;
 
-    match host.session_mode {
-        RemoteSessionMode::Tmux => {
-            let session_name = session_override.unwrap_or(&config.tmux_session_name);
-            validate_ssh_token(session_name, "tmux_session_name")?;
-            let quoted_name: String = session_name.quoted(Bash);
-            let remote_script = format!(
-                "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin:/run/current-system/sw/bin\"; \
-                 if command -v tmux >/dev/null 2>&1; then \
-                   exec tmux new-session -A -s {quoted_name}; \
-                 else \
-                   exec \"${{SHELL:-/bin/sh}}\" -l; \
-                 fi"
-            );
-            let quoted_script: String = remote_script.quoted(Bash);
-            argv.push(format!("sh -lc {quoted_script}"));
-        }
-        RemoteSessionMode::Zellij => {
-            let session_name = session_override.unwrap_or(&config.zellij_session_name);
-            validate_ssh_token(session_name, "zellij_session_name")?;
-            let quoted_name: String = session_name.quoted(Bash);
-            let remote_script = format!(
-                "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin:/run/current-system/sw/bin\"; \
-                 if command -v zellij >/dev/null 2>&1; then \
-                   exec zellij attach --create {quoted_name}; \
-                 else \
-                   exec \"${{SHELL:-/bin/sh}}\" -l; \
-                 fi"
-            );
-            let quoted_script: String = remote_script.quoted(Bash);
-            argv.push(format!("sh -lc {quoted_script}"));
-        }
-        RemoteSessionMode::Shell => {}
+    if let Some(remote_script) = session_shell_script(host, config, session_override)? {
+        let quoted_script: String = remote_script.quoted(Bash);
+        argv.push(format!("sh -lc {quoted_script}"));
     }
 
     Ok(Some(argv))
@@ -201,5 +222,22 @@ mod tests {
         let remote_cmd = argv.last().unwrap();
         assert!(remote_cmd.contains("visor-tab-2"));
         assert!(build_host_argv_with_session(&host, &cfg, Some(";rm -rf /")).is_err());
+    }
+
+    #[test]
+    fn builds_auto_tmux_local_command_with_shell_fallback_and_shell_opt_out() {
+        let cfg = VisorConfig::default();
+        let mut local = sample_remote("railbird-sf", RemoteSessionMode::Tmux);
+        local.is_local = true;
+        local.source = HostSource::Local;
+
+        let argv = build_host_argv(&local, &cfg).unwrap().unwrap();
+        assert_eq!(&argv[..2], ["/bin/sh", "-lc"]);
+        assert!(argv[2].contains("unset TMUX"));
+        assert!(argv[2].contains("tmux new-session -A -s visor"));
+        assert!(argv[2].contains("exec \"${SHELL:-/bin/sh}\" -l"));
+
+        local.session_mode = RemoteSessionMode::Shell;
+        assert_eq!(build_host_argv(&local, &cfg).unwrap(), None);
     }
 }

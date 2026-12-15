@@ -247,7 +247,9 @@ pub fn build_host_list(
         color: local_color,
         pinned: true,
         source: HostSource::Local,
-        session_mode: RemoteSessionMode::Shell,
+        session_mode: local_override
+            .and_then(|ov| ov.session)
+            .unwrap_or(config.default_remote_session),
         custom_command: local_override.and_then(|ov| ov.command.clone()),
     }];
 
