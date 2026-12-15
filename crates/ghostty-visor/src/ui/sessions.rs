@@ -6,7 +6,7 @@ pub(super) struct SessionPanel {
     pub(super) refresh: gtk::Button,
     host: gtk::Label,
     rows: gtk::Box,
-    target: Option<String>,
+    pub(super) target: Option<String>,
     request: u64,
     loading: bool,
     pub(super) sessions: Vec<Session>,
@@ -202,7 +202,7 @@ pub(super) fn refresh_sessions(ctrl: &Rc<RefCell<AppController>>, force: bool) {
     });
 }
 
-fn open_session(ctrl: &Rc<RefCell<AppController>>, host_id: &str, session: &Session) {
+pub(super) fn open_session(ctrl: &Rc<RefCell<AppController>>, host_id: &str, session: &Session) {
     let (host, existing) = {
         let c = ctrl.borrow();
         let Some(index) = c.active_index() else {

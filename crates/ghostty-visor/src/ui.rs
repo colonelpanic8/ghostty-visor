@@ -1,6 +1,8 @@
+mod picker;
 mod sessions;
 mod titles;
 
+use picker::TabPicker;
 use sessions::{SessionPanel, refresh_sessions};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -54,12 +56,14 @@ struct AppController {
     pinned_list: gtk::Box,
     tabs_list: gtk::Box,
     panel: SessionPanel,
+    picker: TabPicker,
     new_tab_btn: gtk::Button,
     stack: gtk::Stack,
     css_provider: gtk::CssProvider,
     slots: Vec<TabSlot>,
     pinned_by_host: HashMap<String, u64>,
     active_slot_id: Cell<Option<u64>>,
+    previous_slot_id: Cell<Option<u64>>,
     next_slot_id: Cell<u64>,
     next_tab_seq: Cell<u64>,
 }
@@ -216,10 +220,17 @@ pub fn build_visor_window(
     terminal_frame.set_vexpand(true);
     terminal_frame.append(&stack);
 
+    let picker = TabPicker::new();
+    let window_overlay = gtk::Overlay::new();
+    window_overlay.set_hexpand(true);
+    window_overlay.set_vexpand(true);
+    window_overlay.set_child(Some(&root));
+    window_overlay.add_overlay(&picker.backdrop);
+
     root.append(&sidebar_box);
     root.append(&accent_bar);
     root.append(&terminal_frame);
-    window.set_child(Some(&root));
+    window.set_child(Some(&window_overlay));
 
     let controller = Rc::new(RefCell::new(AppController {
         config: config.clone(),
@@ -228,15 +239,19 @@ pub fn build_visor_window(
         pinned_list,
         tabs_list,
         panel,
+        picker,
         new_tab_btn: new_tab_btn.clone(),
         stack,
         css_provider,
         slots: Vec::new(),
         pinned_by_host: HashMap::new(),
         active_slot_id: Cell::new(None),
+        previous_slot_id: Cell::new(None),
         next_slot_id: Cell::new(1),
         next_tab_seq: Cell::new(2),
     }));
+
+    picker::connect_signals(&controller);
 
     // `+` button spawns a new ad-hoc tab on the currently active host.
     {
@@ -306,6 +321,67 @@ pub fn build_visor_window(
         key_ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
         let ctrl = controller.clone();
         key_ctrl.connect_key_pressed(move |_ec, keyval, _keycode, mods| {
+            let clean = mods
+                & (gtk::gdk::ModifierType::CONTROL_MASK
+                    | gtk::gdk::ModifierType::ALT_MASK
+                    | gtk::gdk::ModifierType::SHIFT_MASK
+                    | gtk::gdk::ModifierType::SUPER_MASK);
+
+            if ctrl.borrow().picker.is_open() {
+                if clean.is_empty() {
+                    match keyval {
+                        gtk::gdk::Key::Escape => {
+                            picker::close(&ctrl);
+                            return glib::Propagation::Stop;
+                        }
+                        gtk::gdk::Key::Down | gtk::gdk::Key::Tab => {
+                            picker::move_selection(&ctrl, 1);
+                            return glib::Propagation::Stop;
+                        }
+                        gtk::gdk::Key::Up => {
+                            picker::move_selection(&ctrl, -1);
+                            return glib::Propagation::Stop;
+                        }
+                        gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter => {
+                            picker::confirm_selection(&ctrl);
+                            return glib::Propagation::Stop;
+                        }
+                        _ => {}
+                    }
+                } else if clean == gtk::gdk::ModifierType::SHIFT_MASK
+                    && matches!(keyval, gtk::gdk::Key::ISO_Left_Tab | gtk::gdk::Key::Tab)
+                {
+                    picker::move_selection(&ctrl, -1);
+                    return glib::Propagation::Stop;
+                } else if clean == gtk::gdk::ModifierType::CONTROL_MASK {
+                    match keyval {
+                        gtk::gdk::Key::g | gtk::gdk::Key::G => {
+                            picker::close(&ctrl);
+                            return glib::Propagation::Stop;
+                        }
+                        gtk::gdk::Key::n | gtk::gdk::Key::N => {
+                            picker::move_selection(&ctrl, 1);
+                            return glib::Propagation::Stop;
+                        }
+                        gtk::gdk::Key::p | gtk::gdk::Key::P => {
+                            picker::move_selection(&ctrl, -1);
+                            return glib::Propagation::Stop;
+                        }
+                        _ => {}
+                    }
+                } else if (clean
+                    == (gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK)
+                    || clean
+                        == (gtk::gdk::ModifierType::CONTROL_MASK
+                            | gtk::gdk::ModifierType::ALT_MASK))
+                    && matches!(keyval, gtk::gdk::Key::p | gtk::gdk::Key::P)
+                {
+                    picker::close(&ctrl);
+                    return glib::Propagation::Stop;
+                }
+                return glib::Propagation::Proceed;
+            }
+
             if ctrl
                 .borrow()
                 .slots
@@ -314,11 +390,6 @@ pub fn build_visor_window(
             {
                 return glib::Propagation::Proceed;
             }
-            let clean = mods
-                & (gtk::gdk::ModifierType::CONTROL_MASK
-                    | gtk::gdk::ModifierType::ALT_MASK
-                    | gtk::gdk::ModifierType::SHIFT_MASK
-                    | gtk::gdk::ModifierType::SUPER_MASK);
 
             // Alt+1..9 -> jump to sidebar slot 1..9 (pinned hosts then ad-hoc tabs)
             if clean == gtk::gdk::ModifierType::ALT_MASK
@@ -359,6 +430,10 @@ pub fn build_visor_window(
                         open_new_tab_for_active_host(&ctrl);
                         return glib::Propagation::Stop;
                     }
+                    gtk::gdk::Key::p | gtk::gdk::Key::P => {
+                        picker::open(&ctrl);
+                        return glib::Propagation::Stop;
+                    }
                     _ => {}
                 }
             }
@@ -369,6 +444,10 @@ pub fn build_visor_window(
                 match keyval {
                     gtk::gdk::Key::T | gtk::gdk::Key::t => {
                         open_new_tab_for_active_host(&ctrl);
+                        return glib::Propagation::Stop;
+                    }
+                    gtk::gdk::Key::P | gtk::gdk::Key::p => {
+                        picker::open(&ctrl);
                         return glib::Propagation::Stop;
                     }
                     gtk::gdk::Key::R | gtk::gdk::Key::r => {
@@ -431,7 +510,9 @@ pub fn build_visor_window(
                     refresh_sessions(&ctrl, true);
                 }
                 let c = ctrl.borrow();
-                if let Some(idx) = c.active_index()
+                if c.picker.is_open() {
+                    c.picker.focus_entry();
+                } else if let Some(idx) = c.active_index()
                     && let Some(slot) = c.slots.get(idx)
                     && let Some(term) = &slot.terminal
                 {
@@ -801,6 +882,10 @@ fn select_slot(ctrl: &Rc<RefCell<AppController>>, slot_id: u64) {
         let Some(idx) = c.index_of(slot_id) else {
             return;
         };
+        let prev = c.active_slot_id.get();
+        if prev != Some(slot_id) {
+            c.previous_slot_id.set(prev);
+        }
         c.active_slot_id.set(Some(slot_id));
         sessions::update_session_labels(&c);
         for slot in &c.slots {
@@ -831,6 +916,7 @@ fn select_slot(ctrl: &Rc<RefCell<AppController>>, slot_id: u64) {
         if let Some(ctrl) = ctrl_weak.upgrade() {
             let c = ctrl.borrow();
             if c.active_slot_id.get() == Some(slot_id)
+                && !c.picker.is_open()
                 && !c.slots.iter().any(|s| WidgetExt::is_visible(&s.editor))
                 && let Some(idx) = c.index_of(slot_id)
                 && let Some(term) = &c.slots[idx].terminal
@@ -1280,6 +1366,81 @@ button.visor-reconnect-btn {{
     border-radius: 5px;
     padding: 3px 9px;
     border: none;
+}}
+.visor-picker-backdrop {{
+    background-color: rgba(8, 10, 14, 0.45);
+}}
+.visor-picker-card {{
+    background-color: rgba(18, 21, 28, 0.96);
+    border: 1px solid {active_border};
+    border-radius: 10px;
+    padding: 10px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+}}
+entry.visor-picker-entry {{
+    background-color: rgba(255, 255, 255, 0.06);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 13px;
+    min-height: 30px;
+}}
+entry.visor-picker-entry:focus {{
+    border-color: {active_hex};
+}}
+.visor-picker-count {{
+    font-size: 11px;
+    color: rgba(203, 213, 225, 0.55);
+    padding: 0 4px;
+}}
+list.visor-picker-list {{
+    background-color: transparent;
+}}
+list.visor-picker-list row.visor-picker-row {{
+    border-radius: 6px;
+    border: 1px solid transparent;
+    padding: 1px 2px;
+    margin: 1px 0;
+    background-color: transparent;
+    color: rgba(235, 240, 250, 0.85);
+}}
+list.visor-picker-list row.visor-picker-row:hover {{
+    background-color: rgba(255, 255, 255, 0.06);
+}}
+list.visor-picker-list row.visor-picker-row:selected {{
+    background-color: {active_bg_soft};
+    border-color: {active_border};
+    color: #ffffff;
+}}
+.visor-picker-title {{
+    font-size: 13px;
+    font-weight: 600;
+}}
+.visor-picker-sub {{
+    font-size: 10.5px;
+    color: rgba(203, 213, 225, 0.62);
+}}
+.visor-picker-current {{
+    font-size: 10px;
+    font-weight: 600;
+    color: {active_hex};
+    padding: 1px 5px;
+    border-radius: 4px;
+    background-color: rgba(255, 255, 255, 0.06);
+}}
+.visor-picker-session-swatch {{
+    background-color: {active_hex};
+}}
+.visor-picker-empty {{
+    font-size: 12px;
+    color: rgba(203, 213, 225, 0.55);
+    padding: 12px 6px;
+}}
+.visor-picker-hint {{
+    font-size: 10px;
+    color: rgba(203, 213, 225, 0.45);
+    padding: 2px 4px 0 4px;
 }}
 "#,
         sidebar_bg = sidebar_bg,
